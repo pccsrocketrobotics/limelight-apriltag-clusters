@@ -4,7 +4,7 @@
 
 ![The script running in the Limelight web UI: all 4 tags of cluster 42 detected, with the cluster center crosshair and the readout box](Screenshot.png)
 
-A Python SnapScript pipeline for the Limelight 3A. It finds **AprilTag Clusters**, optionally only your alliance's, and reports the **position of the cluster center** from any 1-4 visible tags.
+A Python SnapScript pipeline for the Limelight 3A. It finds **AprilTag Clusters**, optionally only your alliance's, and reports the **position of the cluster center**, or of a target point offset from it such as the hub opening, from any 1-4 visible tags.
 
 | File | Purpose |
 |---|---|
@@ -31,6 +31,7 @@ Optional tuning, at the top of `apriltag_cluster.py`:
 | `UPSIDE_DOWN` | `0` | Set to `1` if the Limelight is mounted upside down. The script rotates the image 180° for analysis and back after drawing, using a matching calibration. Also set *Stream Orientation* to **Upside-down** so the stream and readout are readable. |
 | `READOUT` | `1` | `1` draws the readout box on the stream. `0` skips it, which is slightly faster, e.g. for matches. |
 | `DEFAULT_ALLIANCE`, `CAM_PITCH` | `0`, `30.0` | Alliance filter and camera pitch, in degrees, used while input 0 is `0`, i.e. no robot is sending inputs |
+| `TARGET_OFFSET` | `(0.0, -7.43, 5.63)`, the center of the hub opening (from CAD) | Target point relative to the cluster center, in inches, in the sticker's frame: x toward higher tag IDs, y toward the red strip, z into the sticker. Range, bearing, height and elevation are measured to this point, e.g. the center of the hub opening. Because it's in the sticker's frame, it moves and tilts with the hive. |
 | `MIN_DECISION_MARGIN` | `20` | Ignore weakly decoded tags. Lower it if good tags at long range are rejected. Rejected tags are outlined in thin orange. |
 | `MAX_HAMMING` | `1` | Ignore tags that needed more corrected bits than this |
 | `CAL_K`, `CAL_DIST` | from `default.cal` | Camera calibration. See [Recalibrating](#recalibrating). |
@@ -61,9 +62,9 @@ Read with `result.getPythonOutput()` (8 values):
 |---|---|
 | 0 | cluster base ID: `30`, `34`, `38`, `42`, or **`-1` = no cluster** |
 | 1 | number of tags of that cluster seen (1-4) |
-| 2 | **range**: distance along the floor to the cluster center, inches. Use this for the shooter table. |
+| 2 | **range**: distance along the floor to the target point (the cluster center plus `TARGET_OFFSET`), inches. Use this for the shooter table. |
 | 3 | **bearing**: degrees, **+ = left** (same sign as the FTC SDK) |
-| 4 | **height** of the cluster center above the camera lens, inches |
+| 4 | **height** of the target point above the camera lens, inches |
 | 5 | **elevation**: degrees, + = up = atan(height / forward) |
 | 6 | **sticker pitch**: degrees, how far the sticker is tilted from flat. 0 = facing straight down, + = tilted to face toward the camera, 90 = facing the camera. Tells you whether the hive is tipped. |
 | 7 | **roll**: degrees. `|roll| < 90` means the cluster is right-side up in the image. |
@@ -86,7 +87,7 @@ The bottom-left box in the stream shows the same outputs:
 - **Header:** cluster name and ID, tags seen, upright or upside down, and the camera pitch the robot sent, in degrees.
 - **Rows:** range/bearing, height/elevation, sticker pitch/roll.
 
-Green outlines are tags in use, thin orange outlines are rejected tags, and the magenta cross is the cluster center.
+Green outlines are tags in use and thin orange outlines are rejected tags. The small magenta circle is the cluster center, and the magenta cross is the target point. They coincide when `TARGET_OFFSET` is zero.
 
 ## Sample Java code
 
@@ -141,13 +142,14 @@ if (py != null && py.length >= 8 && py[0] >= 0) {
    - One tag (4 corners) is enough.
    - With 2+ tags, the pose is refined with `solvePnPRefineLM`.
    - This still works when the center is in the blank gap between the middle tags.
-4. **Correct for camera pitch.** The center's position is rotated out of the camera's tilted view into a level one: right, up and forward. From that:
+4. **Apply the target offset.** `TARGET_OFFSET` is rotated by the sticker's pose and added to the cluster center, giving the target point.
+5. **Correct for camera pitch.** The target point's position is rotated out of the camera's tilted view into a level one: right, up and forward. From that:
    - `range = hypot(right, forward)`
    - `bearing = atan2(-right, forward)`, converted to degrees
    - `height = up`
    - `elevation = atan2(up, forward)`, converted to degrees
-5. **Sticker pitch.** The direction the printed face points comes from the solved rotation, rotated the same way. Sticker pitch is its angle away from straight down, in degrees, positive when it tilts toward the camera.
-6. **Roll.** The center and a point 1 in along the cluster's x-axis are projected into the image. Roll is the angle of the line between them, in degrees.
+6. **Sticker pitch.** The direction the printed face points comes from the solved rotation, rotated the same way. Sticker pitch is its angle away from straight down, in degrees, positive when it tilts toward the camera.
+7. **Roll.** The center and a point 1 in along the cluster's x-axis are projected into the image. Roll is the angle of the line between them, in degrees.
 
 Example: with the camera pitched up 18°, a cluster 13.7° above the image center reports elevation = 18 + 13.7 ≈ 31.7°. This is exact when bearing ≈ 0.
 
@@ -173,6 +175,7 @@ What it checks:
 - alliance filtering
 - weak-detection filtering
 - near-vs-far cluster selection
+- a target offset on a rotated, tilted sticker, from 4 tags and from 1 tag
 
 Result: 90/90 pass. Position is within 0.27 in at 24-34 in, bearing and elevation within about 0.1°, and sticker pitch within 1.6° from a single tag and 0.8° with 2-4 tags.
 

@@ -134,6 +134,9 @@ def sticker_pitch_truth(rvec, cam_pitch=0.0):
 
 
 def main():
+    # Most checks are against the cluster center: test with no target offset,
+    # whatever the script is set to. The TARGET_OFFSET test sets its own.
+    ac.TARGET_OFFSET = (0.0, 0.0, 0.0)
     failures, total, times, worst_in = 0, 0, [], 0.0
     for name, r, p, y, t in POSES:
         rvec, tvec = euler(r, p, y), np.array(t, float)
@@ -268,6 +271,24 @@ def main():
         assert ac.runPipeline(pitched.copy(), inputs(1, ac.CAM_PITCH))[2][0] == 38
     finally:
         ac.DEFAULT_ALLIANCE = saved
+
+    # TARGET_OFFSET: outputs describe the cluster center + offset (sticker
+    # frame), so the offset turns with the sticker. Sticker pitch/roll don't change.
+    saved = ac.TARGET_OFFSET
+    try:
+        ac.TARGET_OFFSET = (7.0, 2.75, 5.0)
+        for vis, tol in (({0, 1, 2, 3}, 0.6), ({1}, 1.0)):
+            rvec, tvec = euler(10, 20, 15), np.array([2, 1, 28.0])
+            R = cv2.Rodrigues(rvec)[0]
+            tc = R @ np.array(ac.TARGET_OFFSET) + tvec  # target point, camera frame
+            truth = (tc[0], -tc[1], tc[2])
+            _, exp_bearing, _, exp_elev = expected(*truth)
+            py = ac.runPipeline(render(38, vis, rvec, tvec), inputs(0))[2]
+            assert math.dist(position(py), truth) < tol, (vis, py, truth)
+            assert abs(py[3] - exp_bearing) < 1 and abs(py[5] - exp_elev) < 1, py
+            assert abs(py[6] - sticker_pitch_truth(rvec)) < 5, py
+    finally:
+        ac.TARGET_OFFSET = saved
 
     # Both alliance clusters in view: near one with 1 tag vs far one with 4.
     # The near one (biggest tag) must win.

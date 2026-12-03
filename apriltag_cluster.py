@@ -12,9 +12,10 @@ Tags are 3.25 in squares. Base IDs n: 30 red scoring, 34 red audience,
 Math: each tag's 4 corners have known positions on the sticker. Undistort
 the corners with the camera calibration (default.cal) and solve the cluster
 pose with planar PnP (IPPE) using all visible corners (one tag is enough),
-with the cluster center as the origin. The pose is rotated into a level frame
-using the camera pitch; range, bearing, height and elevation come from the
-cluster center's position, and sticker pitch and roll from its rotation.
+with the cluster center as the origin. TARGET_OFFSET moves the point of interest
+from the cluster center (e.g. to the hub opening). That point is rotated into a
+level frame using the camera pitch; range, bearing, height and elevation come
+from it, and sticker pitch and roll from the sticker's rotation.
 
 llrobot[0]: 0 = no robot inputs: use DEFAULT_ALLIANCE and CAM_PITCH (set at the
 top of the script). The inputs are all zeros until the robot sends something.
@@ -31,9 +32,9 @@ All angles, inputs and outputs, are in degrees (never radians).
 llpython:
     [0] cluster base ID (-1 if none)
     [1] number of tags seen (0-4)
-    [2] range: horizontal distance along the floor to the cluster center (in)
+    [2] range: horizontal distance along the floor to the target point (in)
     [3] bearing (degrees, + = left, like the FTC SDK) = atan(-right / forward)
-    [4] height of the cluster center above the camera lens (in)
+    [4] height of the target point above the camera lens (in)
     [5] elevation (degrees, + = up) = atan(height / forward)
     [6] sticker pitch (degrees): tilt of the sticker from flat. 0 = facing straight
         down, + = tilted to face toward the camera, 90 = facing the camera
@@ -66,6 +67,10 @@ UPSIDE_DOWN = 0
 # Used while llrobot[0] is 0 (no robot inputs, e.g. testing over USB).
 DEFAULT_ALLIANCE = 0  # 0 = any, 1 = blue, 2 = red
 CAM_PITCH = 30.0      # camera pitch in degrees, + = tilted up
+
+# Target point relative to the cluster center, inches, in the sticker's frame: x toward
+# higher tag IDs, y toward the red strip, z into the sticker. (0, 0, 0) = cluster center.
+TARGET_OFFSET = (0.0, -7.43, 5.63)  # center of the hub opening (from CAD)
 
 TAG_CENTER_X = (-6.5, -2.75, 2.75, 6.5)
 HALF = 3.25 / 2
@@ -244,6 +249,8 @@ def process(image, llrobot):
         # With 2+ tags, polish the pose with Levenberg-Marquardt on all corners.
         rvec, t = cv2.solvePnPRefineLM(obj_pts, norm, np.eye(3), None, rvec, t)
     t = t.ravel()  # cluster center from the camera, inches (x right, y down, z forward)
+    R, _ = cv2.Rodrigues(rvec)
+    target_pt = R @ np.array(TARGET_OFFSET) + t  # target point, same frame
 
     # Undo the camera pitch: rotate camera-frame vectors (x right, y down,
     # z forward) about the camera's x axis into a level frame (right, up, forward).
@@ -254,29 +261,30 @@ def process(image, llrobot):
         return (v[0], up * math.cos(a) + fwd * math.sin(a),
                 fwd * math.cos(a) - up * math.sin(a))
 
-    right, height, fwd = level(t)
+    right, height, fwd = level(target_pt)
     rng = math.hypot(right, fwd)
     bearing = math.degrees(math.atan2(-right, fwd))
     elevation = math.degrees(math.atan2(height, fwd))
 
     # Sticker pitch from the direction its printed face points (-z of the
     # sticker frame): angle away from straight down, + when tilted toward the camera.
-    R, _ = cv2.Rodrigues(rvec)
     _, n_up, n_fwd = level(-R[:, 2])
     st_pitch = math.degrees(math.atan2(-n_fwd, -n_up))
 
-    # Project the center, a point 1 in along +x (for roll), and the cluster
-    # outline into the image.
-    pts = np.array([[0, 0, 0], [1, 0, 0],
+    # Project the center, a point 1 in along +x (for roll), the target point and
+    # the cluster outline into the image.
+    pts = np.array([[0, 0, 0], [1, 0, 0], TARGET_OFFSET,
                     [-8.125, -HALF, 0], [8.125, -HALF, 0],
                     [8.125, HALF, 0], [-8.125, HALF, 0]], np.float32)
     p = cv2.projectPoints(pts, rvec, t, K, D)[0].reshape(-1, 2)
     cx, cy = p[0]
     roll = math.degrees(math.atan2(-(p[1][1] - cy), p[1][0] - cx))
 
-    outline = p[2:].astype(np.int32).reshape(-1, 1, 2)
+    outline = p[3:].astype(np.int32).reshape(-1, 1, 2)
     cv2.polylines(image, [outline], True, (255, 0, 255), 1)
-    cv2.drawMarker(image, (int(cx), int(cy)), (255, 0, 255), cv2.MARKER_CROSS, 30, 2)
+    cv2.circle(image, (int(cx), int(cy)), 4, (255, 0, 255), 1)  # cluster center
+    cv2.drawMarker(image, (int(p[2][0]), int(p[2][1])), (255, 0, 255),
+                   cv2.MARKER_CROSS, 30, 2)  # target point
 
     out = [target, len(obj), rng, bearing, height, elevation, st_pitch, roll]
     draw_readout(image, alliance, cam_pitch, out)
